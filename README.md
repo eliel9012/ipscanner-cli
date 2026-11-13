@@ -4,7 +4,7 @@
 
 It keeps the fast, practical side of `arp-scan` and `avahi-browse`, but adds a local vendor database built from the official IEEE registries. That makes manufacturer names much more consistent than relying on whatever happens to come back from a single scan.
 
-Current release: `v0.9.1`
+Current release: `v1.1.0` (Linux + macOS)
 
 Source for vendor data:
 - IEEE Registration Authority: https://standards.ieee.org/products-programs/regauth/
@@ -32,6 +32,22 @@ No Debian ou Ubuntu:
 ```bash
 sudo apt update
 sudo apt install -y python3 arp-scan avahi-utils
+```
+
+No macOS (Homebrew):
+
+```bash
+brew install arp-scan
+```
+
+No macOS o Bonjour usa o `dns-sd` nativo (não precisa de avahi), e o script roda automaticamente com o `/usr/bin/python3` da Apple, porque a privacidade de "Rede Local" do macOS esconde MACs e a tabela ARP de interpretadores não assinados (como o Python do Homebrew). Sem `sudo`, ele usa ping + tabela ARP como alternativa.
+
+Instalação no PATH (opcional):
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "$PWD/ipscanner" ~/.local/bin/ipscanner
+ln -sf "$PWD/ipscanner-update-db" ~/.local/bin/ipscanner-update-db
 ```
 
 ### Uso rápido
@@ -88,6 +104,22 @@ On Debian or Ubuntu:
 ```bash
 sudo apt update
 sudo apt install -y python3 arp-scan avahi-utils
+```
+
+On macOS (Homebrew):
+
+```bash
+brew install arp-scan
+```
+
+On macOS, Bonjour uses the built-in `dns-sd` (no avahi needed), and the script automatically re-runs under Apple's `/usr/bin/python3`, because macOS Local Network privacy hides MACs and the ARP table from unsigned interpreters (like Homebrew Python). Without `sudo`, it falls back to a ping sweep + the ARP table.
+
+Install on PATH (optional):
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "$PWD/ipscanner" ~/.local/bin/ipscanner
+ln -sf "$PWD/ipscanner-update-db" ~/.local/bin/ipscanner-update-db
 ```
 
 ### Quick start

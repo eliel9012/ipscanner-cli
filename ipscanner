@@ -5,9 +5,14 @@ Uses arp-scan for L2 discovery, avahi-browse for Bonjour/mDNS, and a local
 IEEE OUI database for more reliable manufacturer detection.
 """
 
+from __future__ import annotations
+
 import argparse
+import os
 import csv as csv_mod
 import json
+import platform
+import ipaddress
 import re
 import signal
 import socket
@@ -31,7 +36,24 @@ MAGENTA = "\033[95m"
 CYAN = "\033[96m"
 WHITE = "\033[97m"
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+IS_MAC = platform.system() == "Darwin"
+APPLE_PYTHON = "/usr/bin/python3"
+
+
+def _reexec_with_apple_python():
+    """macOS Local Network privacy hides MACs/ARP entries from unsigned interpreters
+    (e.g. Homebrew Python). Apple's /usr/bin/python3 is allowed, so re-run under it."""
+    if (IS_MAC and os.environ.get("IPSCANNER_NO_REEXEC") != "1"
+            and os.path.realpath(sys.executable) != os.path.realpath(APPLE_PYTHON)
+            and not sys.executable.startswith("/Library/Developer/CommandLineTools")
+            and not sys.executable.startswith("/Applications/Xcode")
+            and os.access(APPLE_PYTHON, os.X_OK)):
+        os.environ["IPSCANNER_NO_REEXEC"] = "1"
+        try:
+            os.execv(APPLE_PYTHON, [APPLE_PYTHON, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+        except OSError:
+            pass
 DATA_DIR = Path.home() / ".local" / "share" / "ipscanner"
 DB_PATH = DATA_DIR / "vendors.json"
 DB_STALE_DAYS = 45
@@ -327,6 +349,8 @@ def print_db_info(vendor_db):
 
 def get_interface_and_gateway():
     """Return (iface, gateway_ip) from the default route."""
+    if IS_MAC:
+        return _get_interface_and_gateway_macos()
     iface = "eth0"
     gateway_ip = None
     try:
@@ -347,7 +371,51 @@ def get_interface_and_gateway():
     return iface, gateway_ip
 
 
+def _get_interface_and_gateway_macos():
+    iface, gateway_ip = "en0", None
+    try:
+        out = subprocess.check_output(["route", "-n", "get", "default"], text=True,
+                                      stderr=subprocess.DEVNULL)
+        m = re.search(r"gateway:\s*(\S+)", out)
+        if m:
+            gateway_ip = m.group(1)
+        m = re.search(r"interface:\s*(\S+)", out)
+        if m and not m.group(1).startswith(("utun", "bridge", "ipsec", "ppp")):
+            iface = m.group(1)
+    except Exception:
+        pass
+    return iface, gateway_ip
+
+
+def _ifconfig(iface):
+    try:
+        return subprocess.check_output(["ifconfig", iface], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return ""
+
+
+def get_my_network(iface):
+    """Return the IPv4 network (ipaddress.IPv4Network) of the interface, or None."""
+    if IS_MAC:
+        m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)\s+netmask\s+0x([0-9a-fA-F]{8})", _ifconfig(iface))
+        if m:
+            prefix = bin(int(m.group(2), 16)).count("1")
+            return ipaddress.ip_interface(f"{m.group(1)}/{prefix}").network
+        return None
+    try:
+        out = subprocess.check_output(["ip", "-4", "addr", "show", iface], text=True)
+        m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+/\d+)", out)
+        if m:
+            return ipaddress.ip_interface(m.group(1)).network
+    except Exception:
+        pass
+    return None
+
+
 def get_my_ip(iface):
+    if IS_MAC:
+        m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", _ifconfig(iface))
+        return m.group(1) if m else None
     try:
         out = subprocess.check_output(["ip", "-4", "addr", "show", iface], text=True)
         m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", out)
@@ -359,6 +427,9 @@ def get_my_ip(iface):
 
 
 def get_my_mac(iface):
+    if IS_MAC:
+        m = re.search(r"ether\s+([0-9a-fA-F:]{17})", _ifconfig(iface))
+        return m.group(1).lower() if m else "??:??:??:??:??:??"
     try:
         out = subprocess.check_output(["ip", "link", "show", iface], text=True)
         m = re.search(r"link/ether\s+([0-9a-fA-F:]{17})", out)
@@ -375,7 +446,8 @@ def run_arp_scan(iface, subnet=None, timeout=15):
     """Run arp-scan and return list of (ip, mac, vendor)."""
     devices = []
     seen = set()
-    cmd = ["sudo", "arp-scan", f"--interface={iface}", f"--retry=2",
+    sudo = ["sudo"] if sys.stdin.isatty() else ["sudo", "-n"]
+    cmd = sudo + ["arp-scan", f"--interface={iface}", f"--retry=2",
            f"--timeout={timeout * 1000}"]
     if subnet:
         cmd.append(subnet)
@@ -396,8 +468,56 @@ def run_arp_scan(iface, subnet=None, timeout=15):
                 if key not in seen:
                     seen.add(key)
                     devices.append((ip, mac, vendor))
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
+    except subprocess.CalledProcessError:
+        pass  # usually no sudo rights / password; caller falls back to the ARP table
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
         print(f"{RED}Erro ao executar arp-scan: {exc}{RESET}", file=sys.stderr)
+    return devices
+
+
+def _normalize_mac_colons(mac):
+    parts = mac.split(":")
+    if len(parts) != 6:
+        return None
+    try:
+        return ":".join(f"{int(p, 16):02x}" for p in parts)
+    except ValueError:
+        return None
+
+
+def run_arp_table_scan(iface, subnet=None):
+    """Fallback without root: ping-sweep the subnet, then read the kernel ARP table."""
+    try:
+        network = ipaddress.ip_network(subnet, strict=False) if subnet else get_my_network(iface)
+    except ValueError:
+        network = None
+    if network and network.num_addresses <= 1024:
+        def ping(ip):
+            cmd = (["ping", "-c", "1", "-t", "1", str(ip)] if IS_MAC
+                   else ["ping", "-c", "1", "-W", "1", str(ip)])
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with ThreadPoolExecutor(max_workers=64) as pool:
+            list(pool.map(ping, network.hosts()))
+
+    devices, seen = [], set()
+    try:
+        out = subprocess.check_output(["arp", "-an"], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return devices
+    for line in out.splitlines():
+        m = re.search(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]+)(?: on (\S+))?", line)
+        if not m:
+            continue
+        ip, mac, on_iface = m.group(1), _normalize_mac_colons(m.group(2)), m.group(3)
+        if not mac or mac in ("ff:ff:ff:ff:ff:ff",) or mac.startswith("01:00:5e"):
+            continue
+        if on_iface and on_iface != iface:
+            continue
+        if network and ipaddress.ip_address(ip) not in network:
+            continue
+        if ip not in seen:
+            seen.add(ip)
+            devices.append((ip, mac, ""))
     return devices
 
 
@@ -432,6 +552,69 @@ def run_avahi_browse():
             services[ip].append((svc_name, svc_type, hostname, port))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
         pass
+    return services
+
+
+def _run_for(cmd, seconds):
+    """Run a long-lived command for N seconds and return its stdout."""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return ""
+    try:
+        out, _ = proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, _ = proc.communicate()
+    return out.decode("utf-8", errors="replace")
+
+
+def _dnssd_unescape(text):
+    return re.sub(r"\\(\d{3})", lambda m: chr(int(m.group(1))), text).replace("\\", "")
+
+
+def run_dnssd_browse(browse_secs=3, resolve_secs=2):
+    """macOS: Bonjour discovery via dns-sd. Returns ip -> [(name, type, hostname, port)]."""
+    services = defaultdict(list)
+    types = set()
+    for line in _run_for(["dns-sd", "-B", "_services._dns-sd._udp", "local."], browse_secs).splitlines():
+        # "16:48:36.837  Add  3  10 .  _tcp.local.  _airplay"
+        m = re.search(r"\sAdd\s+\d+\s+\d+\s+\.\s+(_tcp|_udp)\.local\.\s+(_\S+)\s*$", line)
+        if m:
+            types.add(f"{m.group(2)}.{m.group(1)}")
+    if not types:
+        return services
+
+    def browse(svc_type):
+        found = set()
+        for line in _run_for(["dns-sd", "-B", svc_type, "local."], browse_secs).splitlines():
+            m = re.search(r"\sAdd\s+\d+\s+\d+\s+local\.\s+\S+\s+(.+?)\s*$", line)
+            if m:
+                found.add((m.group(1), svc_type))
+        return found
+
+    instances = set()
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for found in pool.map(browse, sorted(types)):
+            instances |= found
+
+    def resolve(inst):
+        name, svc_type = inst
+        out = _run_for(["dns-sd", "-L", name, svc_type, "local."], resolve_secs)
+        m = re.search(r"can be reached at (\S+?)\.?:(\d+)", out)
+        if not m:
+            return None
+        host, port = m.group(1), m.group(2)
+        try:
+            ip = socket.gethostbyname(host)
+        except OSError:
+            return None
+        return ip, (_dnssd_unescape(name), svc_type, host, port)
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        for res in pool.map(resolve, sorted(instances)):
+            if res:
+                services[res[0]].append(res[1])
     return services
 
 
@@ -568,6 +751,7 @@ def output_csv(resolved_devices, my_ip, gateway_ip):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    _reexec_with_apple_python()
     args = parse_args()
     quiet = args.json or args.csv
 
@@ -604,6 +788,11 @@ def main():
         print(f"  {DIM}Escaneando...{RESET}", end="", flush=True)
 
     devices = run_arp_scan(iface, subnet=args.subnet, timeout=args.timeout)
+    if not devices:
+        if not quiet:
+            print(f"\r  {YELLOW}arp-scan indisponível (sem sudo?) — usando ping + tabela ARP...{RESET}  ",
+                  end="", flush=True)
+        devices = run_arp_table_scan(iface, subnet=args.subnet)
 
     if my_ip:
         found_ips = {d[0] for d in devices}
@@ -619,7 +808,7 @@ def main():
     if not args.no_bonjour:
         if not quiet:
             print(f"\r  {DIM}Buscando serviços Bonjour/mDNS...{RESET}  ", end="", flush=True)
-        avahi_services = run_avahi_browse()
+        avahi_services = run_dnssd_browse() if IS_MAC else run_avahi_browse()
 
     if not quiet:
         print(f"\r  {GREEN}{BOLD}{len(devices)}{RESET}{DIM} dispositivos encontrados{RESET}          ")

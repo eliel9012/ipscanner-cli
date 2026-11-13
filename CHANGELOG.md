@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0 - 2026-11-13
+
+- **macOS support**: default interface/gateway via `route -n get default`, IP/MAC/netmask via `ifconfig`.
+- **Bonjour on macOS**: service discovery through the built-in `dns-sd` (no `avahi-browse` needed).
+- **Local Network privacy workaround**: on macOS the script re-executes itself with Apple's `/usr/bin/python3`, since unsigned interpreters (e.g. Homebrew Python) get masked MACs (`02:00:00:00:00:00`) and an empty ARP table. Disable with `IPSCANNER_NO_REEXEC=1`.
+- **No-sudo fallback**: if `arp-scan` can't run (no root), a parallel ping sweep + kernel ARP table (`arp -an`) is used instead (Linux and macOS).
+- `from __future__ import annotations` so it runs on Python 3.9 (macOS system Python).
+- Bumped version to 1.1.0.
+
 ## v1.0.0 - 2026-05-14
 
 - **Signal handling**: SIGINT/SIGTERM now exits cleanly with a message instead of leaving zombie processes.
