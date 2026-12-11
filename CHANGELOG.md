@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1.1 - 2026-12-11
 
 - **arp-scan without sudo**: `arp-scan` is tried as the current user first and only falls back to `sudo` if that fails (works when the capture device is readable, e.g. `/dev/bpf*` opened to the `admin` group on macOS).
 - **Real source MAC on macOS**: without root, macOS hides the interface MAC from `arp-scan` (`02:00:00:00:00:00`), so replies were addressed to nobody. The MAC from `ifconfig` is now passed via `--srcaddr`/`--arpsha`.
