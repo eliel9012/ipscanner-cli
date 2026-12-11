@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **arp-scan without sudo**: `arp-scan` is tried as the current user first and only falls back to `sudo` if that fails (works when the capture device is readable, e.g. `/dev/bpf*` opened to the `admin` group on macOS).
+- **Real source MAC on macOS**: without root, macOS hides the interface MAC from `arp-scan` (`02:00:00:00:00:00`), so replies were addressed to nobody. The MAC from `ifconfig` is now passed via `--srcaddr`/`--arpsha`.
+- **Fix `--timeout`**: it was passed to `arp-scan` as the per-host timeout, so with retries the scan always outlasted the subprocess limit and fell back to ping. It now only caps the whole scan; `arp-scan` keeps its default per-host timeout (scan ~20s → ~2s).
+
 ## v1.1.0 - 2026-11-13
 
 - **macOS support**: default interface/gateway via `route -n get default`, IP/MAC/netmask via `ifconfig`.
