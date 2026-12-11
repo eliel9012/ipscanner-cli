@@ -447,17 +447,30 @@ def run_arp_scan(iface, subnet=None, timeout=15):
     devices = []
     seen = set()
     sudo = ["sudo"] if sys.stdin.isatty() else ["sudo", "-n"]
-    cmd = sudo + ["arp-scan", f"--interface={iface}", f"--retry=2",
-           f"--timeout={timeout * 1000}"]
+    # `timeout` caps the whole scan (subprocess limit below); arp-scan keeps
+    # its own short per-host timeout, else retries outlast the cap.
+    cmd = ["arp-scan", f"--interface={iface}", f"--retry=2"]
+    # Without root, macOS hides the interface MAC from arp-scan (it reads
+    # 02:00:00:00:00:00), so replies go nowhere. Pass the real one explicitly.
+    my_mac = get_my_mac(iface)
+    if not my_mac.startswith("??"):
+        cmd += [f"--srcaddr={my_mac}", f"--arpsha={my_mac}"]
     if subnet:
         cmd.append(subnet)
     else:
         cmd.append("--localnet")
 
     try:
-        out = subprocess.check_output(
-            cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout + 5
-        )
+        try:
+            # Works without sudo when the capture device is readable
+            # (e.g. /dev/bpf* opened to the admin group on macOS).
+            out = subprocess.check_output(
+                cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout + 5
+            )
+        except subprocess.CalledProcessError:
+            out = subprocess.check_output(
+                sudo + cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout + 5
+            )
         for line in out.splitlines():
             m = re.match(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F:]{17})\s+(.*)", line.strip())
             if m:
