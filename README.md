@@ -4,7 +4,7 @@
 
 It keeps the fast, practical side of `arp-scan` and `avahi-browse`, but adds a local vendor database built from the official IEEE registries. That makes manufacturer names much more consistent than relying on whatever happens to come back from a single scan.
 
-Current release: `v1.1.0` (Linux + macOS)
+Current release: `v1.1.1` (Linux + macOS)
 
 Source for vendor data:
 - IEEE Registration Authority: https://standards.ieee.org/products-programs/regauth/

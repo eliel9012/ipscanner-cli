@@ -36,7 +36,7 @@ MAGENTA = "\033[95m"
 CYAN = "\033[96m"
 WHITE = "\033[97m"
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 IS_MAC = platform.system() == "Darwin"
 APPLE_PYTHON = "/usr/bin/python3"
 
